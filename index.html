@@ -110,6 +110,13 @@
   .ac .lab b{font-weight:600}
   .ac .lab small{color:var(--dim);font-size:11px}
   .nolabels .ac .lab{display:none}
+.ac.dim{opacity:.45}
+  .apm{position:relative;width:0;height:0}
+  .apm i{position:absolute;left:-6px;top:-6px;width:12px;height:12px;border-radius:50%;background:#05070a;border:3px solid var(--acc)}
+  .apm span{position:absolute;left:10px;top:-11px;background:rgba(5,7,10,.85);border:1px solid var(--acc);color:var(--acc);
+    border-radius:5px;padding:1px 6px;font-size:12px;font-weight:700;white-space:nowrap}
+  #rinfo .rbtn{margin-top:1.4vh;width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:1vh;
+    padding:1vh;font-size:1.9vh;cursor:pointer}
   .home{width:14px;height:14px;border-radius:50%;background:var(--acc);border:3px solid #05070a;box-shadow:0 0 0 2px var(--acc);margin:-7px 0 0 -7px}
   .ringlbl{color:#6b7684;font-size:11px;white-space:nowrap;transform:translate(4px,-8px)}
   .rtools{position:absolute;top:1.5vh;left:1.5vh;z-index:500;display:flex;flex-direction:column;gap:1vh}
@@ -732,7 +739,9 @@ async function fetchRoutes(list){
         const a = aps[0], b = aps[aps.length-1];
         routeCache.set(x.callsign.trim(), {t:now, flight:x.flight || '', airline:x.airline || '', route:{
           from:a.iata || a.icao, fromCity:a.location || a.name,
-          to:b.iata || b.icao,   toCity:b.location || b.name
+          to:b.iata || b.icao,   toCity:b.location || b.name,
+          fromLat:a.lat ?? a.latitude ?? null, fromLon:a.lon ?? a.longitude ?? null,
+          toLat:b.lat ?? b.latitude ?? null,   toLon:b.lon ?? b.longitude ?? null
         }});
       }
     });
@@ -947,7 +956,8 @@ function labelHtml(p){
   return `${logo}<b>${esc(flightName(p))}</b>${rt ? ` <small>${esc(rt.from)}→${esc(rt.to)}</small>` : ''}<br><small>${alt}${vs}${spd ? ' · ' + spd : ''}${typeName(p) ? ' · ' + esc(typeName(p)) : ''}</small>`;
 }
 function iconFor(p){
-  const cls = 'ac' + (isNear(p) ? ' near' : '') + (p.hex === selHex || (track && p.hex === track.hex) ? ' sel' : '');
+  const cls = 'ac' + (isNear(p) ? ' near' : '') + (p.hex === selHex || (track && p.hex === track.hex) ? ' sel' : '')
+    + (selHex && p.hex !== selHex ? ' dim' : '');
   const rot = Math.round(p.track || 0);
   return L.divIcon({className:'', iconSize:[0,0],
     html:`<div class="${cls}">${PLANE_SVG.replace('<svg', `<svg style="transform:rotate(${rot}deg)"`)}<div class="lab">${labelHtml(p)}</div></div>`});
@@ -983,15 +993,58 @@ function renderRadar(){
     const pts = trails.get(p.hex) || [];
     if (showTrails && pts.length > 1){
       if (!line){ line = L.polyline(pts, {weight:2, opacity:.8, interactive:false}).addTo(map); trailLines.set(p.hex, line); }
-      line.setLatLngs(pts); line.setStyle({color:altColor(p.altFt)});
+      line.setLatLngs(pts);
+      line.setStyle(p.hex === selHex ? {color:'#ffb020', weight:4, opacity:1} : {color:altColor(p.altFt), weight:2, opacity: selHex ? .3 : .8});
     } else if (line){ line.remove(); trailLines.delete(p.hex); }
   });
   markers.forEach((m, hex) => { if (!seen.has(hex)){ m.remove(); markers.delete(hex); } });
   trailLines.forEach((l, hex) => { if (!seen.has(hex)){ l.remove(); trailLines.delete(hex); } });
 
   $('rCount').textContent = `${all.length} im Radar (${cfg.radarKm} km) · ${planes.length} über dir`;
+  drawRoute();
   renderInfo();
 }
+// Grosskreis zwischen zwei Punkten (so fliegen Flugzeuge wirklich)
+function gcPoints(a, b, n = 64){
+  const p1 = toRad(a[0]), l1 = toRad(a[1]), p2 = toRad(b[0]), l2 = toRad(b[1]);
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((p2-p1)/2)**2 + Math.cos(p1)*Math.cos(p2)*Math.sin((l2-l1)/2)**2));
+  if (d < 1e-6) return [a, b];
+  const out = [];
+  for (let i = 0; i <= n; i++){
+    const f = i / n, A = Math.sin((1-f)*d) / Math.sin(d), B = Math.sin(f*d) / Math.sin(d);
+    const x = A*Math.cos(p1)*Math.cos(l1) + B*Math.cos(p2)*Math.cos(l2);
+    const y = A*Math.cos(p1)*Math.sin(l1) + B*Math.cos(p2)*Math.sin(l2);
+    const z = A*Math.sin(p1) + B*Math.sin(p2);
+    out.push([Math.atan2(z, Math.hypot(x, y)) * 180/Math.PI, Math.atan2(y, x) * 180/Math.PI]);
+  }
+  return out;
+}
+let routeLayer = null;
+function routeOf(p){
+  const rt = getRoute(p.cs);
+  return rt && rt.fromLat != null && rt.toLat != null ? rt : null;
+}
+function drawRoute(){
+  if (!map) return;
+  if (!routeLayer) routeLayer = L.layerGroup().addTo(map);
+  routeLayer.clearLayers();
+  const p = selHex && all.find(x => x.hex === selHex);
+  if (!p) return;
+  const rt = routeOf(p);
+  if (!rt) return;
+  const cur = predicted(p), from = [rt.fromLat, rt.fromLon], to = [rt.toLat, rt.toLon];
+  const st = { color:'#ffb020', weight:2.5, interactive:false };
+  L.polyline(gcPoints(from, cur), Object.assign({opacity:.55}, st)).addTo(routeLayer);                 // geflogen
+  L.polyline(gcPoints(cur, to), Object.assign({opacity:.95, dashArray:'8 8'}, st)).addTo(routeLayer);  // noch zu fliegen
+  [[from, rt.from], [to, rt.to]].forEach(([ll, code]) =>
+    L.marker(ll, {interactive:false, icon:L.divIcon({className:'', iconSize:[0,0], html:`<div class="apm"><i></i><span>${esc(code)}</span></div>`})}).addTo(routeLayer));
+}
+function fitRoute(){
+  const p = all.find(x => x.hex === selHex), rt = p && routeOf(p);
+  if (!rt) return;
+  map.fitBounds([[rt.fromLat, rt.fromLon], [rt.toLat, rt.toLon], predicted(p)], {padding:[40,40]});
+}
+
 function renderInfo(){
   const box = $('rinfo');
   const p = all.find(x => x.hex === selHex);
@@ -1020,6 +1073,10 @@ function renderInfo(){
       <div><span>Kurs</span>${p.track != null ? Math.round(p.track) + '°' : '—'}</div>
       <div><span>Hex</span>${esc(String(p.hex).toUpperCase())}</div>
     </div>`;
+  if (routeOf(p)){
+    box.insertAdjacentHTML('beforeend', '<button class="rbtn" id="rFit">🗺 Ganze Route zeigen</button>');
+    $('rFit').onclick = fitRoute;
+  }
   $('rClose').onclick = () => { selHex = null; renderRadar(); };
   if (info === undefined) fetchAircraftInfo([p]).then(() => selHex === p.hex && renderInfo());
 }
@@ -1030,6 +1087,7 @@ $('rTrails').onclick = () => { showTrails = !showTrails; $('rTrails').classList.
 setInterval(() => {
   if (!map || view !== 'radar') return;
   all.forEach(p => { const m = markers.get(p.hex); if (m) m.setLatLng(predicted(p)); });
+  if (selHex) drawRoute();
 }, 1000);
 
 function updateTrails(){
