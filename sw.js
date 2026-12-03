@@ -1,6 +1,6 @@
 // Service Worker: macht die Seite installierbar und startet sie auch bei schlechtem Netz.
 // Flugdaten, Wetter, Karten und Logos werden NICHT zwischengespeichert – die kommen immer live.
-const CACHE = 'flugtracker-v3';
+const CACHE = 'flugtracker-v4';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

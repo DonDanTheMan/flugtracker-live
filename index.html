@@ -422,6 +422,7 @@
       <option value="white">Alle weiss</option>
       <option value="original">Original</option>
     </select>
+    <label class="chk"><input type="checkbox" id="chkCs"> Rufzeichen (z.&nbsp;B. SWR5KM) in den Details zusätzlich anzeigen</label>
     <div class="row">
       <button id="btnResetStats">Statistik löschen</button>
     </div>
@@ -442,7 +443,7 @@ const PROXY_HEADERS = { 'apikey': ANON_KEY };
 const DEFAULTS = { lat: 47.4300, lon: 8.6200, radiusKm: 18, radarKm: 40, maxAltM: 0,
   alertOn: true, alertKm: 5, zrhFollow: true,
   autoRotate: false, rotateSec: 30, rotTabs: ['flug','radar','stats'],
-  logoStyle: 'auto' };
+  logoStyle: 'auto', showCallsign: true };
 const ZRH = { lat: 47.4581, lon: 8.5555 };
 const POLL_MS = 10000;       // Flugdaten alle 10 s
 const WX_MS   = 15 * 60000;  // Wetter alle 15 min
@@ -534,7 +535,14 @@ function flightNo(cs){
   // nur rein numerische Rufzeichen umrechnen (SWR88 -> LX88); SWR5KM bleibt Rufzeichen
   return a && a.iata && /^\d+$/.test(a.num) ? a.iata + a.num.replace(/^0+(?=\d)/, '') : '';
 }
-function flightName(p){ return flightNo(p.cs) || p.cs || p.reg || String(p.hex).toUpperCase(); }
+// Anzeige-Name: echte Flugnummer; sonst Airline-Code mit «···», bei Privatflügen das Kennzeichen – nie das Rufzeichen
+function flightName(p){
+  const n = flightNo(p.cs); if (n) return n;
+  const a = airlineOf(p.cs);
+  if (a && a.iata) return a.iata + ' ···';
+  return p.reg || (acInfo.get(p.hex) || {}).registration || 'Unbekannt';
+}
+const csSuffix = cs => cfg.showCallsign && cs ? ` · Rufzeichen ${cs}` : '';
 function airlineName(cs){
   const c = routeCache.get(cs), a = airlineOf(cs);
   if (a && AIRLINES[a.icao]) return a.name;
@@ -719,14 +727,20 @@ async function fetchAircraftInfo(list){
 }
 
 async function fetchRoutes(list){
-  // unbekannte Routen nach 10 min erneut versuchen
+  // fehlende/unplausible Routen nach 10 min erneut versuchen, gültige alle 5 min neu prüfen
   const now = Date.now();
-  const need = list.filter(p => p.cs && (!routeCache.has(p.cs) || (!routeCache.get(p.cs).route && now - routeCache.get(p.cs).t > 600000))).slice(0, 15);
+  const need = list.filter(p => {
+    if (!p.cs) return false;
+    const c = routeCache.get(p.cs);
+    return !c || now - c.t > (c.route ? 300000 : 600000);
+  }).slice(0, 15);
   if (!need.length) return;
   try{
     const r = await fetch(PROXY_URL, {
       method:'POST', headers:Object.assign({'Content-Type':'application/json'}, PROXY_HEADERS),
-      body: JSON.stringify({planes: need.map(p => ({callsign:p.cs, lat:p.lat, lng:p.lon}))})
+      body: JSON.stringify({planes: need.map(p => ({callsign:p.cs, lat:p.lat, lng:p.lon, track:p.track ?? null,
+        alt: p.altFt != null ? Math.round(p.altFt * 0.3048) : null,
+        vs: p.vsFpm != null ? Math.round(p.vsFpm * 0.3048) : null}))})
     });
     const txt = r.ok ? await r.text() : '';
     let d = [];
@@ -735,7 +749,7 @@ async function fetchRoutes(list){
     (Array.isArray(d) ? d : []).forEach(x => {
       if (!x || !x.callsign) return;
       const aps = x.airports || [];
-      if (aps.length >= 2 && x.plausible !== false){
+      if (aps.length >= 2 && x.plausible === true){
         const a = aps[0], b = aps[aps.length-1];
         routeCache.set(x.callsign.trim(), {t:now, flight:x.flight || '', airline:x.airline || '', route:{
           from:a.iata || a.icao, fromCity:a.location || a.name,
@@ -863,7 +877,7 @@ function renderFlight(){
     } else box.innerHTML = `<span class="txt">${esc(al ? al.icao : '✈')}</span>`;
   }
   $('fNo').textContent = flightName(p);
-  $('fAirline').innerHTML = esc(airlineName(p.cs)) + (p.cs ? ` <span class="cs">· ${esc(p.cs)}</span>` : '');
+  $('fAirline').innerHTML = esc(airlineName(p.cs)) + (csSuffix(p.cs) ? ` <span class="cs">${esc(csSuffix(p.cs))}</span>` : '');
 
   const rt = getRoute(p.cs);
   $('fFrom').textContent = rt ? rt.from : '···';
@@ -1059,7 +1073,7 @@ function renderInfo(){
     : '<div class="ph none"></div>';
   box.innerHTML = `<button class="x" id="rClose">×</button>${phHtml}
     <div class="h">${a && a.iata ? logoTag(a.iata) : ''}
-      <div><div class="f">${esc(flightName(p))}</div><div class="a">${esc(airlineName(p.cs))}${p.cs ? ' · ' + esc(p.cs) : ''}</div></div></div>
+      <div><div class="f">${esc(flightName(p))}</div><div class="a">${esc(airlineName(p.cs) + csSuffix(p.cs))}</div></div></div>
     <div class="rt">${rt ? `${esc(rt.from)} → ${esc(rt.to)}` : 'Route unbekannt'}</div>
     <div class="rc">${rt ? `${esc(rt.fromCity)} → ${esc(rt.toCity)}` : ''}</div>
     <div class="g">
@@ -1166,7 +1180,7 @@ function renderStats(){
   const activeHours = hours.filter(Boolean).length;
   const peak = hours.indexOf(Math.max(...hours));
   const nAir = new Set(recs.map(r => r.al).filter(Boolean)).size;
-  const nameOf = r => r ? (r.fn || flightNo(r.cs) || r.cs || '—') : '—';
+  const nameOf = r => r ? (r.fn || flightNo(r.cs) || '—') : '—';
 
   $('stTiles').innerHTML = [
     ['Flugzeuge', fmt(recs.length), stRange === 1 ? 'heute' : `in ${stRange} Tagen`],
@@ -1255,7 +1269,7 @@ function openSettings(){
   $('chkTabFlug').checked = cfg.rotTabs.includes('flug');
   $('chkTabRadar').checked = cfg.rotTabs.includes('radar');
   $('chkTabStats').checked = cfg.rotTabs.includes('stats');
-  $('selLogo').value = cfg.logoStyle;
+  $('selLogo').value = cfg.logoStyle; $('chkCs').checked = cfg.showCallsign;
   $('settings').classList.remove('off');
 }
 function closeSettings(){ $('settings').classList.add('off'); }
@@ -1283,7 +1297,7 @@ $('btnSave').onclick = () => {
   cfg = { lat, lon, radiusKm: Math.min(80, Math.max(2, rad)), radarKm: Math.min(90, Math.max(5, isNaN(rr) ? 40 : rr)), maxAltM: Math.max(0, mx),
     alertOn: $('chkAlert').checked, alertKm: Math.min(50, Math.max(1, isNaN(ak) ? 5 : ak)), zrhFollow: $('chkZrh').checked,
     autoRotate: $('chkRotate').checked, rotateSec: Math.min(3600, Math.max(5, isNaN(rs) ? 30 : rs)), rotTabs: tabs,
-    logoStyle: $('selLogo').value };
+    logoStyle: $('selLogo').value, showCallsign: $('chkCs').checked };
   if (logoChanged) lastLogoKey = '';
   lastSwitch = Date.now();
   lsSet('ftCfg', cfg); closeSettings(); drawHome(); poll(); loadWeather();
