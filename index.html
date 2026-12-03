@@ -131,7 +131,15 @@
   #rinfo .rc{color:var(--dim);font-size:2vh;margin-bottom:1.4vh}
   #rinfo .g{display:grid;grid-template-columns:1fr 1fr;gap:1vh 1vw}
   #rinfo .g div span{display:block;color:var(--dim);font-size:1.7vh;text-transform:uppercase;letter-spacing:.06em}
-  #rinfo .x{position:absolute;top:1vh;right:1vw;background:none;border:none;color:var(--dim);font-size:3vh;cursor:pointer}
+  #rinfo .x{position:absolute;top:1vh;right:1vw;background:none;border:none;color:var(--dim);font-size:3vh;cursor:pointer;z-index:2;
+    width:4.4vh;height:4.4vh;border-radius:50%;background:rgba(5,7,10,.7);line-height:1}
+  #rinfo .ph{margin:-2vh -1.6vw 1.4vh;height:19vh;border-radius:1.6vh 1.6vh 0 0;overflow:hidden;background:#0b0f15;position:relative}
+  #rinfo .ph img{width:100%;height:100%;object-fit:cover;display:block}
+  #rinfo .ph .cap{position:absolute;left:0;right:0;bottom:0;padding:2.4vh 1vw .6vh;font-size:1.5vh;color:#cfd6de;
+    background:linear-gradient(transparent,rgba(0,0,0,.75))}
+  #rinfo .ph.load::after{content:'Foto wird geladen…';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:1.8vh}
+  #rinfo .ph.none{display:none}
+  #rinfo .var{color:var(--dim);font-size:1.8vh}
 
   /* Statistik */
   #stats{overflow-y:auto;gap:2vh;padding-right:.5vw}
@@ -247,7 +255,10 @@
     #rinfo .rc{font-size:12px;margin-bottom:8px}
     #rinfo .g{grid-template-columns:1fr 1fr 1fr 1fr;gap:6px 8px;font-size:13px}
     #rinfo .g div span{font-size:10px}
-    #rinfo .x{font-size:22px;right:10px;top:6px}
+    #rinfo .x{font-size:20px;right:8px;top:8px;width:30px;height:30px}
+    #rinfo .ph{margin:-12px -14px 10px;height:130px;border-radius:14px 14px 0 0}
+    #rinfo .ph .cap{font-size:10px;padding:16px 10px 4px}
+    #rinfo .var{font-size:11px}
     .ac .lab{font-size:11px;padding:1px 5px 2px}
     .ac .lab small{font-size:10px}
 
@@ -508,9 +519,43 @@ function airlineOf(cs){
   const info = AIRLINES[m[1]];
   return { icao:m[1], iata:info ? info[0] : '', name:info ? info[1] : m[1], num:m[2] };
 }
-function flightName(p){
-  const a = airlineOf(p.cs);
-  return a && a.iata ? `${a.iata} ${a.num}` : (p.cs || p.reg || String(p.hex).toUpperCase());
+// echte Flugnummer: aus adsbdb (z.B. SWR88 -> LX88), sonst aus dem Rufzeichen abgeleitet
+function flightNo(cs){
+  const c = routeCache.get(cs);
+  if (c && c.flight) return c.flight;
+  const a = airlineOf(cs);
+  // nur rein numerische Rufzeichen umrechnen (SWR88 -> LX88); SWR5KM bleibt Rufzeichen
+  return a && a.iata && /^\d+$/.test(a.num) ? a.iata + a.num.replace(/^0+(?=\d)/, '') : '';
+}
+function flightName(p){ return flightNo(p.cs) || p.cs || p.reg || String(p.hex).toUpperCase(); }
+function airlineName(cs){
+  const c = routeCache.get(cs), a = airlineOf(cs);
+  if (a && AIRLINES[a.icao]) return a.name;
+  return (c && c.airline) || (a ? a.name : 'Unbekannt');
+}
+
+// Hersteller nach ICAO-Typcode
+const MAKERS = [[/^A3|^A2|^BCS/,'Airbus'],[/^B7|^B3/,'Boeing'],[/^E1|^E2|^E7|^E5|^E3/,'Embraer'],[/^CRJ|^CL|^GLEX|^GL5|^GL7/,'Bombardier'],
+  [/^DH8/,'De Havilland'],[/^AT/,'ATR'],[/^PC/,'Pilatus'],[/^C[0-9]/,'Cessna'],[/^GLF/,'Gulfstream'],[/^FA|^F2TH|^F900/,'Dassault'],[/^EC|^H1|^H2/,'Airbus Helicopters']];
+const makerOf = code => (MAKERS.find(([re]) => re.test(code || '')) || [,''])[1];
+const acInfo = new Map(); // hex -> Flugzeugdaten aus adsbdb (oder null)
+function typeName(p){              // z.B. "A320neo"
+  if (TYPES[p.type]) return TYPES[p.type];
+  const i = acInfo.get(p.hex);
+  if (i && i.found && (i.icao_type || i.type)) return TYPES[i.icao_type] || i.icao_type || i.type;
+  return p.type || '';
+}
+function typeVariant(p){           // z.B. "A320-271N" (genaue Version)
+  const i = acInfo.get(p.hex);
+  if (!i || !i.found || !i.type) return '';
+  return String(i.type).trim().replace(/^([A-Z]?\d{3})\s+/, '$1-');
+}
+function typeFull(p){              // z.B. "Airbus A320neo"
+  const i = acInfo.get(p.hex), t = typeName(p);
+  let mk = (i && i.found && i.manufacturer) ? i.manufacturer : makerOf(p.type);
+  mk = mk.replace(/\s*(S\.?A\.?S\.?|Industrie|Commercial Airplanes|Company|Corporation|Inc\.?|GmbH|Ltd\.?)$/i, '').trim();
+  if (/^airbus$/i.test(mk)) mk = 'Airbus'; else if (/^boeing$/i.test(mk)) mk = 'Boeing';
+  return t && mk && !t.toLowerCase().startsWith(mk.toLowerCase()) ? `${mk} ${t}` : (t || '—');
 }
 
 /* ================= Logos für dunklen Hintergrund ================= */
@@ -573,6 +618,45 @@ function getLogo(iata){
 }
 const logoTag = iata => { const l = getLogo(iata); return `<img alt="" data-logo="${esc(iata)}" class="${l.cls}" src="${l.src}" onerror="this.remove()">`; };
 
+/* ================= Beispielfotos (Wikipedia) ================= */
+const TYPE_WIKI = {
+  A318:'Airbus A318',A319:'Airbus A319',A320:'Airbus A320',A321:'Airbus A321',
+  A19N:'Airbus A319neo',A20N:'Airbus A320neo family',A21N:'Airbus A321neo',
+  A332:'Airbus A330',A333:'Airbus A330',A339:'Airbus A330neo',A343:'Airbus A340',A346:'Airbus A340',
+  A359:'Airbus A350',A35K:'Airbus A350',A388:'Airbus A380',BCS1:'Airbus A220',BCS3:'Airbus A220',
+  B737:'Boeing 737 Next Generation',B738:'Boeing 737 Next Generation',B739:'Boeing 737 Next Generation',
+  B38M:'Boeing 737 MAX',B39M:'Boeing 737 MAX',B752:'Boeing 757',B763:'Boeing 767',
+  B772:'Boeing 777',B77L:'Boeing 777',B77W:'Boeing 777',B788:'Boeing 787 Dreamliner',B789:'Boeing 787 Dreamliner',B78X:'Boeing 787 Dreamliner',
+  B744:'Boeing 747-400',B748:'Boeing 747-8',
+  E170:'Embraer E-Jet family',E175:'Embraer E-Jet family',E190:'Embraer E-Jet family',E195:'Embraer E-Jet family',
+  E290:'Embraer E-Jet E2 family',E295:'Embraer E-Jet E2 family',
+  CRJ7:'Bombardier CRJ700 series',CRJ9:'Bombardier CRJ700 series',CRJX:'Bombardier CRJ700 series',
+  DH8D:'De Havilland Canada Dash 8',AT72:'ATR 72',AT75:'ATR 72',AT76:'ATR 72',
+  PC12:'Pilatus PC-12',PC24:'Pilatus PC-24',PC21:'Pilatus PC-21',C25A:'Cessna CitationJet/M2',C56X:'Cessna Citation Excel',
+  C68A:'Cessna Citation Latitude',GLF6:'Gulfstream G650',GLEX:'Bombardier Global Express',CL35:'Bombardier Challenger 300',
+  EC35:'Eurocopter EC135',EC45:'Eurocopter EC145',H160:'Airbus Helicopters H160',F2TH:'Dassault Falcon 2000',FA7X:'Dassault Falcon 7X',
+  F18:'McDonnell Douglas F/A-18 Hornet'
+};
+const photoCache = new Map(); // Schlüssel -> {src,title} | null | 'pending'
+function typePhoto(p){
+  const code = p.type || (acInfo.get(p.hex) || {}).icao_type || '';
+  const key = code || typeFull(p);
+  if (!key || key === '—') return null;
+  const c = photoCache.get(key);
+  if (c === 'pending') return undefined;
+  if (c !== undefined) return c;
+  photoCache.set(key, 'pending');
+  const base = 'https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&prop=pageimages&piprop=thumbnail&pithumbsize=640&redirects=1';
+  const url = TYPE_WIKI[code]
+    ? `${base}&titles=${encodeURIComponent(TYPE_WIKI[code])}`
+    : `${base}&generator=search&gsrlimit=1&gsrsearch=${encodeURIComponent(typeFull(p) + ' aircraft')}`;
+  fetch(url).then(r => r.json()).then(d => {
+    const pg = Object.values((d.query && d.query.pages) || {}).find(x => x.thumbnail);
+    photoCache.set(key, pg ? { src: pg.thumbnail.source, title: pg.title } : null);
+  }).catch(() => photoCache.set(key, null)).finally(() => { if (selHex === p.hex) renderInfo(); });
+  return undefined;
+}
+
 /* ================= Uhr ================= */
 function tickClock(){
   const now = new Date();
@@ -614,6 +698,19 @@ async function fetchAircraft(){
 
 function getRoute(cs){ const c = routeCache.get(cs); return c ? c.route : null; }
 
+async function fetchAircraftInfo(list){
+  const need = list.filter(p => !acInfo.has(p.hex)).slice(0, 20).map(p => p.hex);
+  if (!need.length) return;
+  need.forEach(h => acInfo.set(h, null));
+  try{
+    const r = await fetch(PROXY_URL, { method:'POST', headers:Object.assign({'Content-Type':'application/json'}, PROXY_HEADERS),
+      body: JSON.stringify({hexes: need}) });
+    const txt = r.ok ? await r.text() : '';
+    let d = []; try { d = txt ? JSON.parse(txt) : []; } catch(e){}
+    (Array.isArray(d) ? d : []).forEach(x => x && x.hex && acInfo.set(String(x.hex).toLowerCase(), x));
+  }catch(e){ need.forEach(h => acInfo.delete(h)); console.warn('Flugzeugdaten', e); }
+}
+
 async function fetchRoutes(list){
   // unbekannte Routen nach 10 min erneut versuchen
   const now = Date.now();
@@ -633,7 +730,7 @@ async function fetchRoutes(list){
       const aps = x.airports || [];
       if (aps.length >= 2 && x.plausible !== false){
         const a = aps[0], b = aps[aps.length-1];
-        routeCache.set(x.callsign.trim(), {t:now, route:{
+        routeCache.set(x.callsign.trim(), {t:now, flight:x.flight || '', airline:x.airline || '', route:{
           from:a.iata || a.icao, fromCity:a.location || a.name,
           to:b.iata || b.icao,   toCity:b.location || b.name
         }});
@@ -757,7 +854,7 @@ function renderFlight(){
     } else box.innerHTML = `<span class="txt">${esc(al ? al.icao : '✈')}</span>`;
   }
   $('fNo').textContent = flightName(p);
-  $('fAirline').innerHTML = (al ? esc(al.name) : 'Unbekannt') + (p.cs ? ` <span class="cs">· ${esc(p.cs)}</span>` : '');
+  $('fAirline').innerHTML = esc(airlineName(p.cs)) + (p.cs ? ` <span class="cs">· ${esc(p.cs)}</span>` : '');
 
   const rt = getRoute(p.cs);
   $('fFrom').textContent = rt ? rt.from : '···';
@@ -765,8 +862,8 @@ function renderFlight(){
   $('fFromCity').textContent = rt ? rt.fromCity : (p.cs ? 'Route unbekannt' : '');
   $('fToCity').textContent   = rt ? rt.toCity   : '';
 
-  $('sType').textContent = TYPES[p.type] || p.type || '—';
-  $('sReg').textContent  = p.reg || '';
+  $('sType').textContent = typeName(p) || '—';
+  $('sReg').textContent  = [p.reg, typeVariant(p)].filter(Boolean).join(' · ');
   if (p.altFt != null){ $('sAlt').textContent = fmt(Math.round(p.altFt*0.3048/10)*10) + ' m'; $('sFl').textContent = fmt(p.altFt) + ' ft'; }
   else { $('sAlt').textContent = '—'; $('sFl').textContent = ''; }
   if (p.gsKt != null){ $('sSpd').textContent = fmt(p.gsKt*1.852) + ' km/h'; $('sKt').textContent = Math.round(p.gsKt) + ' kt'; }
@@ -847,7 +944,7 @@ function labelHtml(p){
   const spd = p.gsKt != null ? fmt(p.gsKt*1.852) + ' km/h' : '';
   const vs = (p.vsFpm||0) > 300 ? ' ↑' : (p.vsFpm||0) < -300 ? ' ↓' : '';
   const rt = getRoute(p.cs);
-  return `${logo}<b>${esc(flightName(p))}</b>${rt ? ` <small>${esc(rt.from)}→${esc(rt.to)}</small>` : ''}<br><small>${alt}${vs}${spd ? ' · ' + spd : ''}${p.type ? ' · ' + esc(p.type) : ''}</small>`;
+  return `${logo}<b>${esc(flightName(p))}</b>${rt ? ` <small>${esc(rt.from)}→${esc(rt.to)}</small>` : ''}<br><small>${alt}${vs}${spd ? ' · ' + spd : ''}${typeName(p) ? ' · ' + esc(typeName(p)) : ''}</small>`;
 }
 function iconFor(p){
   const cls = 'ac' + (isNear(p) ? ' near' : '') + (p.hex === selHex || (track && p.hex === track.hex) ? ' sel' : '');
@@ -873,7 +970,8 @@ function renderRadar(){
     let m = markers.get(p.hex);
     if (!m){
       m = L.marker(predicted(p), {icon:iconFor(p)}).addTo(map);
-      m.on('click', ev => { L.DomEvent.stopPropagation(ev); selHex = p.hex; renderRadar(); });
+      m.on('click', ev => { L.DomEvent.stopPropagation(ev); selHex = p.hex; renderRadar();
+        const q = all.find(x => x.hex === p.hex); if (q) fetchAircraftInfo([q]).then(() => { if (selHex === p.hex){ renderInfo(); } }); });
       markers.set(p.hex, m);
     } else {
       m.setIcon(iconFor(p));
@@ -901,14 +999,20 @@ function renderInfo(){
   box.classList.remove('off');
   const a = airlineOf(p.cs), rt = getRoute(p.cs);
   const v = p.vsFpm || 0;
-  box.innerHTML = `<button class="x" id="rClose">×</button>
+  const info = acInfo.get(p.hex);
+  const ph = typePhoto(p);
+  const phHtml = ph === undefined ? '<div class="ph load"></div>'
+    : ph ? `<div class="ph"><img src="${esc(ph.src)}" alt=""><div class="cap">Beispielfoto: ${esc(ph.title)} · Wikipedia</div></div>`
+    : '<div class="ph none"></div>';
+  box.innerHTML = `<button class="x" id="rClose">×</button>${phHtml}
     <div class="h">${a && a.iata ? logoTag(a.iata) : ''}
-      <div><div class="f">${esc(flightName(p))}</div><div class="a">${esc(a ? a.name : 'Unbekannt')}${p.cs ? ' · ' + esc(p.cs) : ''}</div></div></div>
+      <div><div class="f">${esc(flightName(p))}</div><div class="a">${esc(airlineName(p.cs))}${p.cs ? ' · ' + esc(p.cs) : ''}</div></div></div>
     <div class="rt">${rt ? `${esc(rt.from)} → ${esc(rt.to)}` : 'Route unbekannt'}</div>
     <div class="rc">${rt ? `${esc(rt.fromCity)} → ${esc(rt.toCity)}` : ''}</div>
     <div class="g">
-      <div><span>Typ</span>${esc(TYPES[p.type] || p.type || '—')}</div>
-      <div><span>Kennzeichen</span>${esc(p.reg || '—')}</div>
+      <div style="grid-column:1/-1"><span>Flugzeugtyp</span>${esc(typeFull(p))}${typeVariant(p) ? ` <span class="var" style="display:inline;text-transform:none;letter-spacing:0">(${esc(typeVariant(p))})</span>` : ''}</div>
+      <div><span>Kennzeichen</span>${esc(p.reg || (info && info.registration) || '—')}</div>
+      <div><span>Halter</span>${esc((info && info.owner) || '—')}</div>
       <div><span>Höhe</span>${p.altFt != null ? fmt(p.altFt*0.3048) + ' m' : '—'}</div>
       <div><span>Tempo</span>${p.gsKt != null ? fmt(p.gsKt*1.852) + ' km/h' : '—'}</div>
       <div><span>Distanz</span>${km1(p.dist)} km ${dirName(p.brg)}</div>
@@ -917,6 +1021,7 @@ function renderInfo(){
       <div><span>Hex</span>${esc(String(p.hex).toUpperCase())}</div>
     </div>`;
   $('rClose').onclick = () => { selHex = null; renderRadar(); };
+  if (info === undefined) fetchAircraftInfo([p]).then(() => selHex === p.hex && renderInfo());
 }
 $('rCenter').onclick = fitRadar;
 $('rLabels').onclick = () => { showLabels = !showLabels; $('rLabels').classList.toggle('on', showLabels); $('map').classList.toggle('nolabels', !showLabels); };
@@ -951,13 +1056,14 @@ function recordStats(){
     const altM = p.altFt != null ? Math.round(p.altFt * 0.3048) : null;
     let r = day[p.hex];
     if (!r){
-      r = day[p.hex] = { cs:p.cs, al:al ? al.icao : '', t:p.type, h, d:+p.dist.toFixed(2), a:altM, s:p.gsKt != null ? Math.round(p.gsKt*1.852) : null };
+      r = day[p.hex] = { cs:p.cs, fn:flightNo(p.cs), al:al ? al.icao : '', t:p.type, h, d:+p.dist.toFixed(2), a:altM, s:p.gsKt != null ? Math.round(p.gsKt*1.852) : null };
     } else {
       if (p.dist < r.d) r.d = +p.dist.toFixed(2);
       if (altM != null && (r.a == null || altM < r.a)) r.a = altM;
       if (!r.cs && p.cs){ r.cs = p.cs; r.al = al ? al.icao : ''; }
       if (!r.t && p.type) r.t = p.type;
     }
+    if (!r.fn && flightNo(p.cs)) r.fn = flightNo(p.cs);
     if (rt && !r.fr){ r.fr = rt.from; r.to = rt.to; r.toC = rt.toCity; r.frC = rt.fromCity; }
   });
   // alte Tage entfernen
@@ -1002,7 +1108,7 @@ function renderStats(){
   const activeHours = hours.filter(Boolean).length;
   const peak = hours.indexOf(Math.max(...hours));
   const nAir = new Set(recs.map(r => r.al).filter(Boolean)).size;
-  const nameOf = r => r ? (airlineOf(r.cs) && airlineOf(r.cs).iata ? `${airlineOf(r.cs).iata} ${airlineOf(r.cs).num}` : (r.cs || '—')) : '—';
+  const nameOf = r => r ? (r.fn || flightNo(r.cs) || r.cs || '—') : '—';
 
   $('stTiles').innerHTML = [
     ['Flugzeuge', fmt(recs.length), stRange === 1 ? 'heute' : `in ${stRange} Tagen`],
@@ -1051,7 +1157,7 @@ async function poll(){
     planes = all.filter(isNear);
     const tr0 = track ? all.filter(p => p.hex === track.hex) : [];
     const forRoutes = [...tr0, ...planes, ...all.filter(p => !isNear(p)).slice(0, 10)];
-    await fetchRoutes(forRoutes);
+    await Promise.all([fetchRoutes(forRoutes), fetchAircraftInfo(forRoutes)]);
     updateTrails();
     recordStats();
     updateTracking();
